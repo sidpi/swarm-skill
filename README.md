@@ -1,66 +1,89 @@
 # Swarm Skill
 
-An [Agent Skill](https://skills.sh/) that turns your AI coding agent into a **swarm coordinator**—orchestrating multiple agents working in parallel on a single task, each in its own conversation, collaborating through a shared message board.
+A portable [Agent Skill](https://skills.sh/) that turns any AI coding agent or LLM (Antigravity, Claude Code, Codex, Cursor, Gemini CLI, OpenCode, etc.) into a **swarm coordinator**—orchestrating multiple workers in parallel, each with clear file ownership and optional isolated git worktrees, collaborating through a shared message board.
 
-## What It Does
+## How It Works Across Any Agent
 
-The `swarm` skill provides a structured coordination playbook for multi-agent execution:
+`swarm` runs in **dual mode** automatically:
 
-- **Task Splitting & Ownership**: Breaks work into independent, non-overlapping pieces (one worker per file, target, or question) so multiple agents never edit the same file at once.
-- **Shared Message Board Coordination**: Coordinates workers through `swarm`, `post_message`, `read_board`, and `swarm_wait` using targeted `@name` mentions, sequence-number references (`#seq`), and `[done]` completion markers.
-- **Isolated Author Workspaces**: Uses `workspace:"share"` (or `"branch"`) for parallel authors who edit or build simultaneously, while keeping readers and verifiers on `inherit`.
-- **Peer Verification**: Pairs authors with dedicated verifier workers (recommended 1 verifier per 2–4 workers) to review diffs, run tests, and report findings back by name.
-- **Channels for Larger Swarms**: Splits large swarms (8+ workers or multiple independent areas) into topic channels (`#parser`, `#ui`, etc.) so workers only wake for relevant updates while `main` stays quiet.
-- **Optional Narrator & Monitor Support**: Automatically integrates `narrator` (Swarm UI Overview) and `monitor` (stall detection) when `swarm_narrator` or `swarm_monitor` skills are available.
+1. **Native Swarm Mode (Antigravity `/swarm`)**: When the host provides built-in `swarm`, `post_message`, `read_board`, and `swarm_wait` tools, the skill uses them directly.
+2. **Portable Subagent + Board Mode (Every other agent/LLM)**: When native swarm tools are absent, the skill uses its bundled zero-dependency Python CLI (`skills/swarm/scripts/swarm_board.py`) + your host's subagent tool (`Agent`, `Task`, `invoke_subagent`, etc.) to provide the exact same coordination semantics:
+   - **Coordinator-Worker Separation**: The coordinator never writes code inline—it splits tasks, dispatches parallel workers, judges results by `#seq`, routes peer handoffs, and reports to the user.
+   - **Persistent Shared Board (`.swarm/board.jsonl`)**: Monotonic `#seq` posts (`#1`, `#2`, ...), `@name` / `@all` / `@#channel` wakeup mentions, `[done]` completion markers, and `[stall]` alerts.
+   - **Git Worktree Isolation**: Authors editing in parallel get isolated worktrees under `.swarm/worktrees/<name>` on branch `swarm/<name>` (`--workspace share` or `branch`), while readers and verifiers stay on `inherit`.
+   - **Peer Verification**: Pairs authors with dedicated verifiers (1 verifier per 2–4 authors) who report findings back to the author by `@name` without editing the author's files.
+   - **Channels & Overview Plan**: Topic channels (`#parser`, `#ui`) keep `main` quiet on larger swarms, and `.swarm/plan.json` tracks outcome-based threads.
+   - **Bundled Worker & Monitor Protocols**: Self-contained protocol guides in `references/` replace hidden host prompts so subagents in any LLM know exactly how to behave.
 
-> **Note:** This skill defines the coordination workflow and expects the host agent environment to provide the `swarm`, `post_message`, `read_board`, and `swarm_wait` tools.
-
-## Why It Is Helpful
-
-- **Faster parallel progress without merge chaos**: Clear file ownership and per-worker workspaces let multiple agents implement, test, and verify different parts of a task concurrently.
-- **Zero-cost idle waiting**: Workers sleep on the board (`waiting`) at no token cost until explicitly `@mentioned` or woken by `swarm_wait`.
-- **Higher output quality**: Separating authors from verifiers catches bugs and regressions early before changes land.
-- **Resilient to quota limits**: If a worker hits a quota limit, its model can be switched in-place (`swarm{action:"model"}`) while preserving its conversation history.
-- **Scalable context**: Sequence references (`#4`), warm context forking (`fork`), and area channels prevent context bloat and unnecessary wakeups.
+> **Note on Host Subagent Lifecycles:** In Antigravity, workers persist as idle conversations sleeping at zero tokens until `@mentioned`. In hosts where subagents are resumable by ID (e.g., Claude Code), the coordinator resumes the worker on `@mention`. In one-shot subagent hosts, the coordinator spawns a fresh subagent pointing to `.swarm/board.jsonl` and its `#seq` cursor so continuity is preserved.
 
 ## Repository Structure
 
 ```text
 swarm-skill/
 ├── README.md
+├── tests/
+│   └── test_swarm_board.py          # Automated verification suite
 └── skills/
     └── swarm/
-        └── SKILL.md
+        ├── SKILL.md                 # Dual-mode coordinator playbook
+        ├── scripts/
+        │   └── swarm_board.py       # Pure-Python stdlib board, channels & git worktree CLI
+        └── references/
+            ├── worker-protocol.md   # Rules for spawned workers & verifiers
+            ├── monitor-protocol.md  # Stall detection & recovery rules
+            └── overview-plan.md     # plan.json schema & screenshot conventions
 ```
 
-Because the skill lives under `skills/swarm/SKILL.md` (rather than `.agents/skills/`), it is packaged for distribution and is not automatically activated in this repository.
+## Quick CLI Reference (`swarm_board.py`)
+
+```bash
+# Initialize and name the swarm
+python skills/swarm/scripts/swarm_board.py title "the parser rewrite"
+
+# Create a topic channel (optional for larger swarms)
+python skills/swarm/scripts/swarm_board.py channel create --channel parser --topic "lexer and parser"
+
+# Add an isolated author and an inherit-mode verifier
+python skills/swarm/scripts/swarm_board.py add --name parser --workspace share --brief "Own src/parser.py..."
+python skills/swarm/scripts/swarm_board.py add --name verifier --workspace inherit --brief "Verify parser's work..."
+
+# Read / post / wait / check status
+python skills/swarm/scripts/swarm_board.py status
+python skills/swarm/scripts/swarm_board.py post --from parser --text "@verifier ready to check commit abc1234"
+python skills/swarm/scripts/swarm_board.py read --for verifier --since 0
+python skills/swarm/scripts/swarm_board.py wait --for coordinator --since 2 --timeout 60
+
+# Merge author branch and remove worker cleanly
+python skills/swarm/scripts/swarm_board.py merge --name parser
+python skills/swarm/scripts/swarm_board.py kill --name parser
+```
 
 ## How to Install
 
 ### Using `npx skills` (Recommended)
 
-Install into your current project:
-
 ```bash
+# Install into the current project
 npx skills add sidpi/swarm-skill
-```
 
-Install globally (available across all projects):
-
-```bash
+# Or install globally across projects
 npx skills add sidpi/swarm-skill -g
-```
 
-Install from a local clone:
-
-```bash
+# Or install from a local clone
 npx skills add ./path/to/swarm-skill
 ```
 
 ### Manual Installation
 
-Copy the `skills/swarm` directory into your agent's skills folder:
+Copy the `skills/swarm` directory (including `SKILL.md`, `scripts/`, and `references/`) into your agent's skills folder:
 
-- **Project-level (Antigravity / universal `.agents`):** `.agents/skills/swarm/SKILL.md`
-- **Global (Antigravity / universal `.agents`):** `~/.agents/skills/swarm/SKILL.md`
-- **Global (Claude Code):** `~/.claude/skills/swarm/SKILL.md`
+- **Project-level (Antigravity / universal `.agents`):** `.agents/skills/swarm/`
+- **Global (Antigravity / universal `.agents`):** `~/.agents/skills/swarm/`
+- **Global (Claude Code):** `~/.claude/skills/swarm/`
+
+## Running Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
